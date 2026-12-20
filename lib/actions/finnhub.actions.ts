@@ -1,6 +1,13 @@
 'use server';
 
-import { getDateRange, validateArticle, formatArticle } from '@/lib/utils';
+import {
+    getDateRange,
+    validateArticle,
+    formatArticle,
+    formatPrice,
+    formatChangePercent,
+    formatMarketCapValue,
+} from '@/lib/utils';
 import { POPULAR_STOCK_SYMBOLS } from '@/lib/constants';
 import { cache } from 'react';
 
@@ -176,3 +183,70 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
         return [];
     }
 });
+
+
+export const getCompanyName = cache(async (symbol: string): Promise<string> => {
+    const upper = symbol?.trim().toUpperCase();
+    if (!upper) return '';
+
+    try {
+        const token = process.env.FINNHUB_API_KEY ?? NEXT_PUBLIC_FINNHUB_API_KEY;
+        if (!token) return upper;
+
+        const url = `${FINNHUB_BASE_URL}/stock/profile2?symbol=${encodeURIComponent(upper)}&token=${token}`;
+        const profile = await fetchJSON<ProfileData>(url, 3600);
+        return profile?.name || upper;
+    } catch (err) {
+        console.error('getCompanyName error:', err);
+        return upper;
+    }
+});
+
+
+export async function getWatchlistStocksData(
+    items: { symbol: string; company: string; addedAt: Date }[]
+): Promise<StockWithData[]> {
+    const token = process.env.FINNHUB_API_KEY ?? NEXT_PUBLIC_FINNHUB_API_KEY;
+
+    const safeFetch = async <T,>(url: string, revalidate: number): Promise<T | null> => {
+        try {
+            return await fetchJSON<T>(url, revalidate);
+        } catch (err) {
+            console.error('Finnhub request failed:', url.split('&token=')[0], err);
+            return null;
+        }
+    };
+
+    return Promise.all(
+        items.map(async (item) => {
+            const sym = encodeURIComponent(item.symbol);
+
+            const [quote, profile, financials] = token
+                ? await Promise.all([
+                    safeFetch<QuoteData>(`${FINNHUB_BASE_URL}/quote?symbol=${sym}&token=${token}`, 3600),
+                    safeFetch<ProfileData>(`${FINNHUB_BASE_URL}/stock/profile2?symbol=${sym}&token=${token}`, 3600),
+                    safeFetch<FinancialsData>(`${FINNHUB_BASE_URL}/stock/metric?symbol=${sym}&metric=all&token=${token}`, 3600),
+                ])
+                : [null, null, null];
+
+            const price = typeof quote?.c === 'number' && quote.c > 0 ? quote.c : undefined;
+            const change = typeof quote?.dp === 'number' ? quote.dp : undefined;
+            const pe = financials?.metric?.peTTM ?? financials?.metric?.peBasicExclExtraTTM;
+            // Finnhub reports market cap in millions of USD
+            const marketCapUsd = (profile?.marketCapitalization ?? 0) * 1e6;
+
+            return {
+                symbol: item.symbol,
+                company: item.company,
+                addedAt: item.addedAt,
+                currentPrice: price,
+                changePercent: change,
+                priceFormatted: price !== undefined ? formatPrice(price) : 'N/A',
+                changeFormatted:
+                    change === undefined ? 'N/A' : change === 0 ? '0.00%' : formatChangePercent(change),
+                marketCap: formatMarketCapValue(marketCapUsd),
+                peRatio: typeof pe === 'number' && Number.isFinite(pe) ? pe.toFixed(2) : 'N/A',
+            };
+        })
+    );
+}

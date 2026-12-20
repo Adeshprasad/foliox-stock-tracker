@@ -123,6 +123,18 @@ declare global {
         marketCapitalization?: number;
     };
 
+    type StockWithData = {
+        symbol: string;
+        company: string;
+        addedAt: Date;
+        currentPrice?: number;
+        changePercent?: number;
+        priceFormatted: string;
+        changeFormatted: string;
+        marketCap: string;
+        peRatio: string;
+    };
+    
     type FinancialsData = {
         metric?: { [key: string]: number };
     };

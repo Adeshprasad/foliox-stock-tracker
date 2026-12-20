@@ -1,6 +1,9 @@
 import TradingViewWidget from "@/components/TradingViewWidget";
 import TechnicalAnalysisWidget from "@/components/TechnicalAnalysisWidget";
 import WatchlistButton from "@/components/WatchlistButton";
+import { isInWatchlist } from "@/lib/actions/watchlist.actions";
+import { Suspense } from "react";
+import { getCompanyName } from "@/lib/actions/finnhub.actions";
 import {
     SYMBOL_INFO_WIDGET_CONFIG,
     CANDLE_CHART_WIDGET_CONFIG,
@@ -8,6 +11,11 @@ import {
     COMPANY_PROFILE_WIDGET_CONFIG,
     COMPANY_FINANCIALS_WIDGET_CONFIG,
 } from "@/lib/constants";
+
+async function WatchlistToggle({ symbol }: { symbol: string }) {
+    const [inWatchlist, company] = await Promise.all([isInWatchlist(symbol), getCompanyName(symbol)]);
+    return <WatchlistButton symbol={symbol} company={company} isInWatchlist={inWatchlist} />;
+}
 
 export default async function StockDetails({ params }: StockDetailsPageProps) {
     const { symbol } = await params;
@@ -42,7 +50,9 @@ export default async function StockDetails({ params }: StockDetailsPageProps) {
                 {/* Right column */}
                 <div className="flex flex-col gap-6">
                     <div className="flex items-center justify-between">
-                        <WatchlistButton symbol={symbol.toUpperCase()} company={symbol.toUpperCase()} isInWatchlist={false} />
+                        <Suspense fallback={<div className="watchlist-btn opacity-50">Loading...</div>}>
+                            <WatchlistToggle symbol={symbol.toUpperCase()} />
+                        </Suspense>
                     </div>
 
                     <TechnicalAnalysisWidget symbol={symbol} height={400} />

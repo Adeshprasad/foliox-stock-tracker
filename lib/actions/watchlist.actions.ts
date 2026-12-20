@@ -1,21 +1,13 @@
 'use server';
 
-import { headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { connectToDatabase } from '@/database/mongoose';
 import { Watchlist } from '@/database/models/watchlist.model';
-import { getAuth } from '@/lib/better-auth/auth';
+import { getCurrentUserId } from '@/lib/better-auth/session';
 
 type ActionResult = { success: boolean; error?: string };
 
 const normalizeSymbol = (symbol: string) => symbol?.trim().toUpperCase();
-
-// Resolve the logged-in user's id from the Better Auth session
-async function getCurrentUserId(): Promise<string | null> {
-    const auth = await getAuth();
-    const session = await auth.api.getSession({ headers: await headers() });
-    return session?.user?.id ?? null;
-}
 
 // Used by the daily news email (looks the user up by email, no session available)
 export async function getWatchlistSymbolsByEmail(email: string): Promise<string[]> {
@@ -114,7 +106,7 @@ export async function getUserWatchlist(): Promise<{ symbol: string; company: str
             addedAt: i.addedAt,
         }));
     } catch (err) {
-        console.error('getUserWatchlist error:', err);
+        console.error('getUserAlerts error:', err);
         return [];
     }
 }

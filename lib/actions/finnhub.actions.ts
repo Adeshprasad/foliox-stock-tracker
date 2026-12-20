@@ -12,7 +12,6 @@ import { POPULAR_STOCK_SYMBOLS } from '@/lib/constants';
 import { cache } from 'react';
 
 const FINNHUB_BASE_URL = 'https://finnhub.io/api/v1';
-const NEXT_PUBLIC_FINNHUB_API_KEY = process.env.NEXT_PUBLIC_FINNHUB_API_KEY ?? '';
 
 async function fetchJSON<T>(url: string, revalidateSeconds?: number): Promise<T> {
     const options: RequestInit & { next?: { revalidate?: number } } = revalidateSeconds
@@ -32,7 +31,7 @@ export { fetchJSON };
 export async function getNews(symbols?: string[]): Promise<MarketNewsArticle[]> {
     try {
         const range = getDateRange(5);
-        const token = process.env.FINNHUB_API_KEY ?? NEXT_PUBLIC_FINNHUB_API_KEY;
+        const token = process.env.FINNHUB_API_KEY;
         if (!token) {
             throw new Error('FINNHUB API key is not configured');
         }
@@ -107,7 +106,7 @@ export async function getNews(symbols?: string[]): Promise<MarketNewsArticle[]> 
 
 export const searchStocks = cache(async (query?: string): Promise<StockWithWatchlistStatus[]> => {
     try {
-        const token = process.env.FINNHUB_API_KEY ?? NEXT_PUBLIC_FINNHUB_API_KEY;
+        const token = process.env.FINNHUB_API_KEY;
         if (!token) {
             // If no token, log and return empty to avoid throwing per requirements
             console.error('Error in stock search:', new Error('FINNHUB API key is not configured'));
@@ -184,13 +183,13 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
     }
 });
 
-
+// Look up a company's display name (falls back to the ticker if unavailable)
 export const getCompanyName = cache(async (symbol: string): Promise<string> => {
     const upper = symbol?.trim().toUpperCase();
     if (!upper) return '';
 
     try {
-        const token = process.env.FINNHUB_API_KEY ?? NEXT_PUBLIC_FINNHUB_API_KEY;
+        const token = process.env.FINNHUB_API_KEY;
         if (!token) return upper;
 
         const url = `${FINNHUB_BASE_URL}/stock/profile2?symbol=${encodeURIComponent(upper)}&token=${token}`;
@@ -203,12 +202,14 @@ export const getCompanyName = cache(async (symbol: string): Promise<string> => {
 });
 
 
+// Fetch price, change, market cap and P/E for each watchlist item.
+// Every request is allowed to fail on its own: a missing value just shows as N/A.
 export async function getWatchlistStocksData(
     items: { symbol: string; company: string; addedAt: Date }[]
 ): Promise<StockWithData[]> {
-    const token = process.env.FINNHUB_API_KEY ?? NEXT_PUBLIC_FINNHUB_API_KEY;
+    const token = process.env.FINNHUB_API_KEY;
 
-    const safeFetch = async <T,>(url: string, revalidate: number): Promise<T | null> => {
+    const safeFetch = async <T,>(url: string, revalidate?: number): Promise<T | null> => {
         try {
             return await fetchJSON<T>(url, revalidate);
         } catch (err) {
@@ -223,7 +224,7 @@ export async function getWatchlistStocksData(
 
             const [quote, profile, financials] = token
                 ? await Promise.all([
-                    safeFetch<QuoteData>(`${FINNHUB_BASE_URL}/quote?symbol=${sym}&token=${token}`, 3600),
+                    safeFetch<QuoteData>(`${FINNHUB_BASE_URL}/quote?symbol=${sym}&token=${token}`), // live, never cached
                     safeFetch<ProfileData>(`${FINNHUB_BASE_URL}/stock/profile2?symbol=${sym}&token=${token}`, 3600),
                     safeFetch<FinancialsData>(`${FINNHUB_BASE_URL}/stock/metric?symbol=${sym}&metric=all&token=${token}`, 3600),
                 ])
@@ -249,4 +250,32 @@ export async function getWatchlistStocksData(
             };
         })
     );
+}
+
+// Latest price for each symbol, in one pass (used by the price-alert job).
+// Symbols that fail or have no price are simply left out of the result.
+export async function getQuotePrices(symbols: string[]): Promise<Record<string, number>> {
+    const token = process.env.FINNHUB_API_KEY;
+    const unique = [...new Set(symbols.map((s) => s?.trim().toUpperCase()).filter(Boolean))];
+    const prices: Record<string, number> = {};
+    if (!token || unique.length === 0) return prices;
+
+    // Small batches keep us well under Finnhub's per-minute rate limit
+    const BATCH_SIZE = 10;
+    for (let i = 0; i < unique.length; i += BATCH_SIZE) {
+        const batch = unique.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+            batch.map(async (symbol) => {
+                try {
+                    const quote = await fetchJSON<QuoteData>(
+                        `${FINNHUB_BASE_URL}/quote?symbol=${encodeURIComponent(symbol)}&token=${token}`
+                    );
+                    if (typeof quote?.c === 'number' && quote.c > 0) prices[symbol] = quote.c;
+                } catch (err) {
+                    console.error('getQuotePrices failed for', symbol, err);
+                }
+            })
+        );
+    }
+    return prices;
 }

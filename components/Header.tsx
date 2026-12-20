@@ -10,7 +10,7 @@ const Header = async ({ user }: { user: User }) => {
         <header className="sticky top-0 header">
             <div className="container header-wrapper">
                 <Link href="/">
-                    <Image src="/icons/logo.png" alt="FolioX logo" width={190} height={45}
+                    <Image src="/icons/logo.png" alt="FolioX logo" width={135} height={45} priority
                            className="h-[45px] w-auto cursor-pointer"/>
                 </Link>
                 <nav className="hidden sm:block">

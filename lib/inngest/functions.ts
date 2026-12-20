@@ -1,9 +1,11 @@
-import {inngest} from "@/lib/inngest/client";
-import {NEWS_SUMMARY_EMAIL_PROMPT, PERSONALIZED_WELCOME_EMAIL_PROMPT} from "@/lib/inngest/prompts";
-import {sendNewsSummaryEmail, sendWelcomeEmail} from "@/lib/nodemailer";
-import {getAllUsersForNewsEmail} from "@/lib/actions/user.actions";
+import { inngest } from "@/lib/inngest/client";
+import { NEWS_SUMMARY_EMAIL_PROMPT, PERSONALIZED_WELCOME_EMAIL_PROMPT } from "@/lib/inngest/prompts";
+import { sendNewsSummaryEmail, sendStockAlertEmail, sendWelcomeEmail } from "@/lib/nodemailer";
+import { getAllUsersForNewsEmail, getUserContactById } from "@/lib/actions/user.actions";
 import { getWatchlistSymbolsByEmail } from "@/lib/actions/watchlist.actions";
-import { getNews } from "@/lib/actions/finnhub.actions";
+import { getNews, getQuotePrices } from "@/lib/actions/finnhub.actions";
+import { connectToDatabase } from "@/database/mongoose";
+import { Alert } from "@/database/models/alert.model";
 import { getFormattedTodayDate } from "@/lib/utils";
 
 export const sendSignUpEmail = inngest.createFunction(
@@ -114,5 +116,86 @@ export const sendDailyNewsSummary = inngest.createFunction(
         })
 
         return { success: true, message: 'Daily news summary emails sent successfully' }
+    }
+)
+
+
+// Checks every active price alert and emails the user when one is hit.
+// Runs every 10 minutes during US market hours (Mon-Fri), plus on demand via the
+// "app/check.alerts" event for testing.
+export const checkPriceAlerts = inngest.createFunction(
+    { id: 'check-price-alerts', triggers: [{ event: 'app/check.alerts' }, { cron: 'TZ=America/New_York */10 9-16 * * 1-5' }] },
+    async ({ step }) => {
+        // Step #1: all alerts that are still waiting to fire
+        const alerts = await step.run('load-active-alerts', async () => {
+            await connectToDatabase();
+            const docs = await Alert.find({ active: true }).lean();
+            return docs.map((a) => ({
+                id: String(a._id),
+                userId: a.userId,
+                symbol: a.symbol,
+                company: a.company,
+                alertType: a.alertType,
+                threshold: a.threshold,
+            }));
+        });
+
+        if (alerts.length === 0) return { success: true, checked: 0, triggered: 0, sent: 0 };
+
+        // Step #2: one price lookup per unique symbol (not per alert)
+        const symbols = [...new Set(alerts.map((a) => a.symbol))];
+        const prices = await step.run('fetch-quotes', () => getQuotePrices(symbols));
+
+        // Step #3: which alerts crossed their line?
+        const triggered = alerts.filter((a) => {
+            const price = prices[a.symbol];
+            if (price === undefined) return false;
+            return a.alertType === 'upper' ? price >= a.threshold : price <= a.threshold;
+        });
+
+        // Step #4: one step per alert, so a failed email retries on its own
+        let sent = 0;
+        for (const alert of triggered) {
+            const outcome = await step.run(`trigger-alert-${alert.id}`, async () => {
+                const price = prices[alert.symbol];
+                await connectToDatabase();
+
+                // Claim the alert first: if two runs overlap, only one gets it
+                const claimed = await Alert.findOneAndUpdate(
+                    { _id: alert.id, active: true },
+                    { $set: { active: false, triggeredAt: new Date(), triggeredPrice: price } }
+                );
+                if (!claimed) return 'skipped';
+
+                const user = await getUserContactById(alert.userId);
+                if (!user) {
+                    console.warn('price-alerts: no email found for user', alert.userId);
+                    return 'no-email';
+                }
+
+                try {
+                    await sendStockAlertEmail({
+                        email: user.email,
+                        symbol: alert.symbol,
+                        company: alert.company,
+                        currentPrice: price,
+                        targetPrice: alert.threshold,
+                        alertType: alert.alertType,
+                    });
+                    return 'sent';
+                } catch (e) {
+                    // Email failed: re-arm the alert so the retry (or next run) can try again
+                    await Alert.updateOne(
+                        { _id: alert.id },
+                        { $set: { active: true, triggeredAt: null, triggeredPrice: null } }
+                    );
+                    throw e;
+                }
+            });
+
+            if (outcome === 'sent') sent++;
+        }
+
+        return { success: true, checked: alerts.length, triggered: triggered.length, sent };
     }
 )
